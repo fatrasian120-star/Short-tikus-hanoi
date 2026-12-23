@@ -1,0 +1,94 @@
+name: render-short
+on:
+  workflow_dispatch: {}
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bongkar zip
+        run: unzip -q -o "$(ls ekor_tikus*.zip | head -n 1)" -d proj
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pasang library
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6
+          pip install bpy==4.5.0 numpy pillow scipy
+      - name: Lukis karakter dan bangun dunia 3D
+        working-directory: proj
+        run: |
+          python paint.py
+          python world.py
+          test -f world.glb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scene
+          path: |
+            proj/assets
+            proj/world.glb
+
+  render:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bongkar zip
+        run: unzip -q -o "$(ls ekor_tikus*.zip | head -n 1)" -d proj
+      - uses: actions/download-artifact@v4
+        with:
+          name: scene
+          path: proj
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Pasang renderer
+        working-directory: proj
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          npm i three@0.170.0
+          pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Render bagian ${{ matrix.part }}
+        working-directory: proj
+        run: python render.py --part ${{ matrix.part }} --parts 12
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: proj/out/part_*.mp4
+
+  join:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bongkar zip
+        run: unzip -q -o "$(ls ekor_tikus*.zip | head -n 1)" -d proj
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: proj/out
+          merge-multiple: true
+      - name: Gabung video dan audio
+        working-directory: proj
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          test $(ls out/part_*.mp4 | wc -l) -eq 12
+          for f in out/part_*.mp4; do echo "file '$f'"; done > list.txt
+          ffmpeg -f concat -safe 0 -i list.txt -i audio/final_mix.m4a -map 0:v -map 1:a -c copy -movflags +faststart final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-short
+          path: proj/final.mp4
